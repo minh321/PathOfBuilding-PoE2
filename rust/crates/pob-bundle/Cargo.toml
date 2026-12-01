@@ -1,0 +1,15 @@
+[package]
+name = "pob-bundle"
+description = "Reads Path of Exile 2 bundled game files from the patch CDN, a Steam install, or Content.ggpk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dev-dependencies]
+env_logger.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+oozextract.workspace = true
+ureq.workspace = true
+log.workspace = true

@@ -50,3 +50,9 @@ runtime/SimpleGraphic/Screenshots
 
 .emmyrc.json
 .luarc.json
+
+# Rust port
+rust/target/
+rust/.cache/
+*.sqlite
+*.sqlite-journal

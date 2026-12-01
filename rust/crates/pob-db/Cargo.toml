@@ -1,0 +1,23 @@
+[package]
+name = "pob-db"
+description = "Keeps a local SQLite database of Path of Exile 2 game data up to date"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "pob-db"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+pob-bundle.workspace = true
+pob-dat.workspace = true
+rusqlite.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+regex.workspace = true
+log.workspace = true
+env_logger.workspace = true
