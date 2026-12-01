@@ -27,6 +27,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+mod pull;
+pub use pull::{pull, PullResult, DATA_ASSET, MANIFEST_ASSET};
+
 /// Bump when the database layout written by this crate changes, to force a re-export.
 pub const EXPORT_FORMAT: u32 = 1;
 
@@ -78,7 +81,7 @@ pub enum CheckResult {
     UpdateNeeded { current: Option<String>, latest: String, reason: String },
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize)]
 pub struct UpdateReport {
     pub skipped_up_to_date: bool,
     pub game_version: String,
@@ -127,7 +130,11 @@ pub fn load_spec_text(spec_path: Option<&Path>) -> Result<(String, String)> {
 }
 
 fn sha256_hex(s: &str) -> String {
-    Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    hex(&Sha256::digest(s.as_bytes()))
+}
+
+pub(crate) fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn read_meta(db_path: &Path) -> Result<Option<DbMeta>> {
@@ -161,6 +168,31 @@ fn needs_update(meta: Option<&DbMeta>, version: &str, spec_hash: &str) -> Option
         return Some("database format changed".into());
     }
     None
+}
+
+/// What a fresh export would be built from: the live game version and the spec in use.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct DataId {
+    pub game_version: String,
+    pub spec_sha256: String,
+    pub export_format: u32,
+}
+
+impl DataId {
+    /// Release tag used by the GitHub workflow, e.g. `data-0.5.5.10-6bff19e9-f1`.
+    pub fn release_tag(&self) -> String {
+        format!("data-{}-{}-f{}", self.game_version, &self.spec_sha256[..8], self.export_format)
+    }
+    pub fn of_meta(m: &DbMeta) -> Self {
+        Self { game_version: m.game_version.clone(), spec_sha256: m.spec_sha256.clone(), export_format: m.export_format }
+    }
+}
+
+/// Asks the source for the current game version (one patch-server round trip for the CDN).
+pub fn latest(opts: &Options) -> Result<DataId> {
+    let src = open_source(&opts.source, opts.cache_dir.clone())?;
+    let (spec_text, _) = load_spec_text(opts.spec_path.as_deref())?;
+    Ok(DataId { game_version: src.version().to_string(), spec_sha256: sha256_hex(&spec_text), export_format: EXPORT_FORMAT })
 }
 
 /// Cheap check: only asks the source for its version (one patch-server round trip for the CDN).

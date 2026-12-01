@@ -1,0 +1,121 @@
+# Publishes the PoE2 game-data database built by rust/crates/pob-db as a GitHub release
+# whenever the game is patched or src/Export/spec.lua changes.
+#
+# Release tag: data-<game version>-<spec.lua sha256 prefix>-f<export format>
+# Assets:      poe2-data.sqlite.zst, manifest.json, report.json
+# Consumers:   `pob-db pull` (and the Rust app at startup) download the newest one.
+name: Rust game data
+
+on:
+  schedule:
+    - cron: "17 */3 * * *" # every 3 hours; only runs from the default branch
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild and republish even if a release for this version exists
+        type: boolean
+        default: false
+  push:
+    branches: [rust-port]
+    paths:
+      - "rust/**"
+      - "src/Export/spec.lua"
+      - ".github/workflows/rust-data.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rust-data
+  cancel-in-progress: false
+
+env:
+  DATA_BRANCH: rust-port
+  CARGO_TERM_COLOR: always
+
+jobs:
+  publish:
+    if: github.repository_owner != 'PathOfBuildingCommunity'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'schedule' && env.DATA_BRANCH || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Build pob-db
+        working-directory: rust
+        run: cargo build --release -p pob-db
+
+      - name: Test
+        working-directory: rust
+        run: cargo test --workspace --release
+
+      - name: Check latest game version
+        id: latest
+        working-directory: rust
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          info=$(./target/release/pob-db latest)
+          echo "$info"
+          tag=$(jq -r .tag <<<"$info")
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$(jq -r .game_version <<<"$info")" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && [ "${{ inputs.force }}" != "true" ]; then
+            echo "Release $tag already exists; nothing to do."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore CDN download cache
+        if: steps.latest.outputs.skip == 'false'
+        uses: actions/cache@v4
+        with:
+          path: rust/.pob-cache
+          key: pob-cdn-${{ steps.latest.outputs.version }}
+
+      - name: Build database
+        if: steps.latest.outputs.skip == 'false'
+        working-directory: rust
+        run: |
+          ./target/release/pob-db update --db poe2-data.sqlite --cache .pob-cache --force --report report.json | tee summary.txt
+
+      - name: Package
+        if: steps.latest.outputs.skip == 'false'
+        working-directory: rust
+        run: |
+          zstd -19 -T0 -q poe2-data.sqlite -o poe2-data.sqlite.zst
+          info=$(./target/release/pob-db latest)
+          jq --arg sha "$(sha256sum poe2-data.sqlite | cut -d' ' -f1)" '{game_version, spec_sha256, export_format, sqlite_sha256: $sha}' <<<"$info" > manifest.json
+          cat manifest.json
+          ls -lh poe2-data.sqlite poe2-data.sqlite.zst
+
+      - name: Publish release
+        if: steps.latest.outputs.skip == 'false'
+        working-directory: rust
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.latest.outputs.tag }}
+          VERSION: ${{ steps.latest.outputs.version }}
+        run: |
+          {
+            echo "Path of Exile 2 game data for version **$VERSION**, built by \`pob-db\` from commit $GITHUB_SHA."
+            echo
+            echo "Download with \`pob-db pull\`, or grab \`poe2-data.sqlite.zst\` and decompress with zstd."
+            echo
+            echo '\`\`\`'
+            cat summary.txt
+            echo '\`\`\`'
+          } > notes.md
+          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Game data $VERSION" --notes-file notes.md --latest=false \
+            poe2-data.sqlite.zst manifest.json report.json

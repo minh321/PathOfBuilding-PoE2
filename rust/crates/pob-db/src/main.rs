@@ -24,6 +24,22 @@ enum Cmd {
         /// Skip stat descriptions and other raw files.
         #[arg(long)]
         no_raw_files: bool,
+        /// Also write the update report as JSON to this file.
+        #[arg(long)]
+        report: Option<PathBuf>,
+    },
+    /// Print the current game version, spec hash and release tag as JSON (no database needed).
+    Latest {
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Download the newest prebuilt database from a GitHub release instead of building it.
+    Pull {
+        /// GitHub repository publishing data-* releases.
+        #[arg(long, default_value = "minh321/PathOfBuilding-PoE2")]
+        repo: String,
+        #[arg(long, default_value = "poe2-data.sqlite")]
+        db: PathBuf,
     },
     /// Report whether an update is needed. Exit code 0 = up to date, 10 = update needed.
     Check {
@@ -77,8 +93,11 @@ impl Common {
     }
 }
 
-fn run_update(opts: &Options) -> Result<()> {
+fn run_update(opts: &Options, report: Option<&std::path::Path>) -> Result<()> {
     let r = pob_db::update(opts)?;
+    if let Some(p) = report {
+        std::fs::write(p, serde_json::to_string_pretty(&r)?)?;
+    }
     if r.skipped_up_to_date {
         println!("Up to date (game version {}).", r.game_version);
         return Ok(());
@@ -102,7 +121,21 @@ fn run_update(opts: &Options) -> Result<()> {
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     match Cli::parse().cmd {
-        Cmd::Update { common, force, no_raw_files } => run_update(&common.options(force, !no_raw_files))?,
+        Cmd::Update { common, force, no_raw_files, report } => {
+            run_update(&common.options(force, !no_raw_files), report.as_deref())?
+        }
+        Cmd::Latest { common } => {
+            let id = pob_db::latest(&common.options(false, true))?;
+            let mut v = serde_json::to_value(&id)?;
+            v["tag"] = id.release_tag().into();
+            println!("{}", serde_json::to_string(&v)?);
+        }
+        Cmd::Pull { repo, db } => match pob_db::pull(&repo, &db)? {
+            pob_db::PullResult::UpToDate { tag } => println!("Up to date ({tag})."),
+            pob_db::PullResult::Updated { tag, game_version } => {
+                println!("Downloaded {tag}: game version {game_version} -> {}", db.display())
+            }
+        },
         Cmd::Check { common } => match pob_db::check(&common.options(false, true))? {
             CheckResult::UpToDate { version } => println!("Up to date (game version {version})."),
             CheckResult::UpdateNeeded { current, latest, reason } => {
@@ -123,7 +156,7 @@ fn main() -> Result<()> {
         Cmd::Watch { common, interval } => {
             let opts = common.options(false, true);
             loop {
-                if let Err(e) = run_update(&opts) {
+                if let Err(e) = run_update(&opts, None) {
                     log::error!("update failed: {e:#}");
                 }
                 std::thread::sleep(Duration::from_secs(interval * 60));
