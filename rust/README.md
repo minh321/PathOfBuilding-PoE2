@@ -24,6 +24,9 @@ pob-db watch --interval 30    # keep running and update after every patch
 * **Only updates when needed.** A re-export happens when the game version, `spec.lua`, or the
   database format changes. `check` is a single patch-server round trip (~0.5 s).
 * **Atomic.** The new database is written next to the old one and swapped in at the end.
+* **Published automatically.** The `rust-data` GitHub workflow checks the patch server every
+  3 hours and publishes a `data-<version>-<spec>-f<format>` release when something changed;
+  `pob-db pull` downloads the newest one (sha256-verified).
 * **Reports spec drift.** After a patch, tables whose row width no longer matches
   `src/Export/spec.lua` are listed (and stored in `dat_tables.status`) so the spec can be fixed.
 
@@ -42,6 +45,25 @@ under a minute from a cold cache.
 
 Example: `SELECT m.Id, s.Id, m.Stat1Value FROM mods m JOIN stats s ON s._index = m.Stat1`.
 
+## Phase 2: export scripts (`pob-export`)
+
+Ports of `src/Export/Scripts` that read the `pob-db` database and write the same `src/Data`
+files as the Lua Dat View tool, so the Lua app can use auto-updated data too:
+
+```
+pob-export run --db poe2-data.sqlite --out ../src/Data             # all ported scripts
+pob-export run --db poe2-data.sqlite --out out --script mods
+pob-export compare ../src/Data/ModItem.lua out/ModItem.lua         # structural diff
+```
+
+| script | output | status vs. checked-in data (0.5.5.10) |
+|---|---|---|
+| `statdesc` (engine) | stat lines for every script | ported, incl. all formatting functions and Lua quirks |
+| `mods` | ModItem, ModCorrupted, ModFlask, ModCharm, ModJewel, ModIncursionLimb, ModItemExclusive, ModVeiled | 9083/9083 mods identical |
+
+Known difference: when a mod has several trade hashes, the Lua writes them in LuaJIT `pairs()`
+order; the Rust port writes them in stat order. The data is identical, only the order differs.
+
 ## Crates
 
 | crate | purpose |
@@ -49,6 +71,7 @@ Example: `SELECT m.Id, s.Id, m.Stat1Value FROM mods m JOIN stats s ON s._index =
 | `pob-bundle` | bundle format + Oodle decompression (pure Rust via `oozextract`), `_.index.bin` parsing, CDN / Steam / GGPK sources |
 | `pob-dat` | `.datc64` reader driven by PoB's `spec.lua` (parsed directly, no Lua runtime) |
 | `pob-db` | update logic, SQLite writer, `pob-db` CLI. `pob_db::update()` is what the app calls at startup |
+| `pob-export` | ports of the export scripts (stat descriptions, mods, …) and a structural Lua data diff |
 
 ## Building
 
@@ -64,9 +87,8 @@ shadows the MSVC linker.
 
 ## Roadmap
 
-1. ✅ Game data extraction and automatic updates (this).
-2. Port the export scripts (`src/Export/Scripts`) so the Rust app's data model is generated from
-   the database; stat description parsing.
+1. ✅ Game data extraction and automatic updates; GitHub workflow publishing releases.
+2. 🚧 Port the export scripts (`src/Export/Scripts`): stat descriptions ✅, mods ✅, others in progress.
 3. Core: ModDB/ModList, ModParser, build XML and share codes.
 4. Calculation engine, verified against the Lua engine via `HeadlessWrapper.lua` on real builds.
 5. UI (egui): passive tree, items, skills, calcs.

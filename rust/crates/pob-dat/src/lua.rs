@@ -18,6 +18,8 @@ pub struct LuaTable {
     pub array: Vec<LuaValue>,
     /// String-keyed entries in source order.
     pub fields: Vec<(String, LuaValue)>,
+    /// Integer-keyed entries too sparse for `array` (e.g. `[4080418644] = ...`), in source order.
+    pub int_fields: Vec<(i64, LuaValue)>,
 }
 
 impl LuaTable {
@@ -238,7 +240,8 @@ impl Parser<'_> {
                 self.expect(b'=')?;
                 let v = self.value()?;
                 match key {
-                    LuaValue::Num(n) if n.fract() == 0.0 => indexed.push((n as i64, v)),
+                    LuaValue::Num(n) if n.fract() == 0.0 && (1.0..=100_000.0).contains(&n) => indexed.push((n as i64, v)),
+                    LuaValue::Num(n) if n.fract() == 0.0 => t.int_fields.push((n as i64, v)),
                     LuaValue::Str(s) => t.fields.push((s, v)),
                     k => bail!("unsupported table key {k:?} at {}", self.loc()),
                 }

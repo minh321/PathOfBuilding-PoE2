@@ -1,0 +1,20 @@
+[package]
+name = "pob-export"
+description = "Generates Path of Building's src/Data files from the pob-db game database (port of src/Export/Scripts)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "pob-export"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+pob-dat.workspace = true
+rusqlite.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+log.workspace = true
+env_logger.workspace = true

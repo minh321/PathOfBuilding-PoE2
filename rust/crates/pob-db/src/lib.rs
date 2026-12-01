@@ -12,6 +12,7 @@
 //!   game no longer has; those read as NULL). Either mismatch means spec.lua needs updating.
 //! - `dat_columns(table_name, idx, name, sql_name, type, list, ref_to)`: column metadata,
 //!   including which table a key column refers to.
+//! - Enum columns hold the raw stored value (no `enumBase`), matching the Lua exporter.
 //! - one table per dat file, named like the file (`mods`, `baseitemtypes`, ...), with
 //!   `_index` (0-based row number, which is what key columns store) plus one column per spec column.
 //!   Lists and intervals are JSON text.
@@ -31,7 +32,7 @@ mod pull;
 pub use pull::{pull, PullResult, DATA_ASSET, MANIFEST_ASSET};
 
 /// Bump when the database layout written by this crate changes, to force a re-export.
-pub const EXPORT_FORMAT: u32 = 1;
+pub const EXPORT_FORMAT: u32 = 2;
 
 /// spec.lua as of the commit this binary was built from; used when no repo copy is found.
 pub const EMBEDDED_SPEC: &str = include_str!("../../../../src/Export/spec.lua");
@@ -112,8 +113,14 @@ pub fn open_source(spec: &SourceSpec, cache_dir: Option<PathBuf>) -> Result<Box<
     })
 }
 
-/// Returns (spec text, where it came from).
+/// Returns (spec text, where it came from). Line endings are normalized to LF so the spec hash
+/// is the same on Windows (CRLF checkouts) and Linux.
 pub fn load_spec_text(spec_path: Option<&Path>) -> Result<(String, String)> {
+    let (t, from) = load_spec_text_raw(spec_path)?;
+    Ok((t.replace("\r\n", "\n"), from))
+}
+
+fn load_spec_text_raw(spec_path: Option<&Path>) -> Result<(String, String)> {
     if let Some(p) = spec_path {
         let t = std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?;
         return Ok((t, p.display().to_string()));

@@ -85,9 +85,9 @@ impl DatFile {
         self.raw.get(o..o + 8).map(|s| u64::from_le_bytes(s.try_into().unwrap()))
     }
 
-    fn read_cell(&self, o: usize, c: &Column, self_name: &str) -> Value {
+    fn read_cell(&self, o: usize, c: &Column, _self_name: &str) -> Value {
         if !c.list {
-            return self.read_value(o, c, self_name);
+            return self.read_value(o, c);
         }
         let (Some(count), Some(rel)) = (self.u64_at(o), self.u64_at(o + 8)) else {
             return Value::Null;
@@ -99,12 +99,12 @@ impl DatFile {
         }
         Value::List(
             (0..count as usize)
-                .map(|i| self.read_value(start as usize + i * size, c, self_name))
+                .map(|i| self.read_value(start as usize + i * size, c))
                 .collect(),
         )
     }
 
-    fn read_value(&self, o: usize, c: &Column, self_name: &str) -> Value {
+    fn read_value(&self, o: usize, c: &Column) -> Value {
         let v = match c.ty {
             ColType::Bool => self.raw.get(o).map(|&b| Value::Bool(b == 1)),
             ColType::Int => self.u32_at(o).map(|v| Value::Int(v as i32 as i64)),
@@ -116,15 +116,9 @@ impl DatFile {
                 .zip(self.u32_at(o + 4))
                 .map(|(a, b)| Value::Interval([a as i32, b as i32])),
             ColType::String => self.u64_at(o).map(|rel| self.read_string(self.var_offset as u64 + rel)),
-            ColType::Enum => self.u32_at(o).map(|v| {
-                if v == NULL_KEY32 {
-                    Value::Null
-                } else if c.ref_to.eq_ignore_ascii_case(self_name) {
-                    Value::Int(v as i64)
-                } else {
-                    Value::Int(v as i64 + c.enum_base)
-                }
-            }),
+            // Raw value, as the Lua exporter's Dat64File:ReadValue returns it (enumBase only affects
+            // its text display). When refTo is the table itself it is a 0-based row index.
+            ColType::Enum => self.u32_at(o).map(|v| if v == NULL_KEY32 { Value::Null } else { Value::Int(v as i64) }),
             ColType::ShortKey | ColType::Key => self.u64_at(o).map(|v| {
                 if v == NULL_KEY64 {
                     Value::Null

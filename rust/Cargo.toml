@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pob-bundle", "crates/pob-dat", "crates/pob-db"]
+members = ["crates/pob-bundle", "crates/pob-dat", "crates/pob-db", "crates/pob-export"]
 
 [workspace.package]
 version = "0.1.0"
