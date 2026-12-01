@@ -100,3 +100,28 @@ impl Spec {
         self.tables.get(&name.to_ascii_lowercase()).map(Vec::as_slice)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parses_tables_and_sizes() {
+        let s = Spec::parse_lua(r#"return {
+            Mods={ [1]={ list=false, name="Id", refTo="", type="String", width=150 },
+                   [2]={ list=true, name="Tags", refTo="Tags", type="Key", width=100 },
+                   [3]={ enumBase=1, list=false, name="", refTo="X", type="Enum", width=50 } },
+            empty={ },
+        }"#).unwrap();
+        let m = s.table("MODS").unwrap();
+        assert_eq!(m.len(), 3);
+        assert_eq!((m[0].size(), m[1].size(), m[2].size()), (8, 16, 4));
+        assert_eq!(m[1].ref_to, "Tags");
+        assert_eq!(m[2].enum_base, 1);
+        assert!(s.table("empty").unwrap().is_empty());
+        assert!(s.table("nope").is_none());
+    }
+    #[test]
+    fn rejects_unknown_types() {
+        assert!(Spec::parse_lua(r#"return { t={ [1]={ name="x", type="Quux" } } }"#).is_err());
+    }
+}

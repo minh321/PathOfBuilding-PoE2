@@ -62,6 +62,30 @@ impl Bundle {
         Ok(())
     }
 
+    /// Builds a bundle from raw data using Oodle "uncompressed" blocks. For tests.
+    #[cfg(test)]
+    pub(crate) fn build_uncompressed(data: &[u8], granularity: usize) -> Vec<u8> {
+        let blocks: Vec<&[u8]> = data.chunks(granularity).collect();
+        let mut out = Vec::new();
+        let payload: usize = blocks.iter().map(|b| b.len() + 2).sum();
+        for v in [data.len() as u32, payload as u32, (12 + blocks.len() * 4) as u32, 8, 1] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+        out.extend_from_slice(&(payload as u64).to_le_bytes());
+        out.extend_from_slice(&(blocks.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(granularity as u32).to_le_bytes());
+        out.extend_from_slice(&[0u8; 16]);
+        for b in &blocks {
+            out.extend_from_slice(&((b.len() + 2) as u32).to_le_bytes());
+        }
+        for b in &blocks {
+            out.extend_from_slice(&[0x4C, 0x06]);
+            out.extend_from_slice(b);
+        }
+        out
+    }
+
     /// Decompresses the whole bundle.
     pub fn decompress_all(&self) -> Result<Vec<u8>> {
         self.read_range(0, self.uncompressed_size)
@@ -87,5 +111,46 @@ impl Bundle {
         buf.drain(..skip);
         buf.truncate(len);
         Ok(buf)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const G: usize = 0x40000;
+
+    fn sample(n: usize) -> Vec<u8> {
+        (0..n).map(|i| (i * 31 % 251) as u8).collect()
+    }
+
+    #[test]
+    fn decompresses_whole_bundle() {
+        let data = sample(2 * G);
+        let b = Bundle::parse(Bundle::build_uncompressed(&data, G)).unwrap();
+        assert_eq!(b.uncompressed_size(), data.len());
+        assert_eq!(b.decompress_all().unwrap(), data);
+    }
+
+    #[test]
+    fn reads_ranges_inside_and_across_blocks() {
+        let data = sample(3 * G);
+        let b = Bundle::parse(Bundle::build_uncompressed(&data, G)).unwrap();
+        for (off, len) in [(0, 10), (G - 5, 10), (G, G), (G / 2, 2 * G), (3 * G - 1, 1), (123, 0)] {
+            assert_eq!(b.read_range(off, len).unwrap(), &data[off..off + len], "range {off}+{len}");
+        }
+    }
+
+    #[test]
+    fn rejects_out_of_range_reads() {
+        let b = Bundle::parse(Bundle::build_uncompressed(&sample(G), G)).unwrap();
+        assert!(b.read_range(G - 1, 2).is_err());
+    }
+
+    #[test]
+    fn rejects_truncated_bundles() {
+        let mut raw = Bundle::build_uncompressed(&sample(G), G);
+        raw.truncate(raw.len() - 100);
+        assert!(Bundle::parse(raw).is_err());
+        assert!(Bundle::parse(vec![0u8; 10]).is_err());
     }
 }

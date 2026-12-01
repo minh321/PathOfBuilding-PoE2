@@ -89,6 +89,13 @@ jobs:
         run: |
           ./target/release/pob-db update --db poe2-data.sqlite --cache .pob-cache --force --report report.json | tee summary.txt
 
+      - name: Golden tests against the new data
+        if: steps.latest.outputs.skip == 'false'
+        working-directory: rust
+        env:
+          POB_DB: ${{ github.workspace }}/rust/poe2-data.sqlite
+        run: cargo test --release -p pob-export --test golden -- --ignored
+
       - name: Generate Lua data files
         if: steps.latest.outputs.skip == 'false'
         working-directory: rust

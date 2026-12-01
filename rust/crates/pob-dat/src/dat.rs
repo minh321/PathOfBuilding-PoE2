@@ -185,4 +185,74 @@ mod tests {
         assert_eq!(r1[0], Value::Int(-1));
         assert_eq!(r1[2], Value::Null);
     }
+
+    fn one_row(fixed: &[u8], var: &[u8]) -> DatFile {
+        let mut raw = 1u32.to_le_bytes().to_vec();
+        raw.extend_from_slice(fixed);
+        raw.extend_from_slice(&MAGIC);
+        raw.extend_from_slice(var);
+        DatFile::parse(raw).unwrap()
+    }
+
+    #[test]
+    fn scalar_types() {
+        let mut f = vec![1u8];
+        f.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // UInt
+        f.extend_from_slice(&7u16.to_le_bytes());
+        f.extend_from_slice(&1.5f32.to_le_bytes());
+        f.extend_from_slice(&(-3i32).to_le_bytes());
+        f.extend_from_slice(&9i32.to_le_bytes()); // interval
+        f.extend_from_slice(&0xFEFE_FEFEu32.to_le_bytes()); // null enum
+        f.extend_from_slice(&5u32.to_le_bytes()); // enum
+        f.extend_from_slice(&NULL_KEY64.to_le_bytes()); // null short key
+        let d = one_row(&f, &[]);
+        let mut e = col(ColType::Enum, false);
+        e.enum_base = 1; // enumBase must not change the stored value
+        let cols = [col(ColType::Bool, false), col(ColType::UInt, false), col(ColType::UInt16, false), col(ColType::Float, false),
+            col(ColType::Interval, false), col(ColType::Enum, false), e, col(ColType::ShortKey, false)];
+        assert_eq!(d.read_row(0, &cols, "t"), vec![
+            Value::Bool(true), Value::Int(0xFFFF_FFFF), Value::Int(7), Value::Float(1.5),
+            Value::Interval([-3, 9]), Value::Null, Value::Int(5), Value::Null,
+        ]);
+    }
+
+    #[test]
+    fn columns_beyond_row_width_are_null() {
+        let d = one_row(&5i32.to_le_bytes(), &[]);
+        let cols = [col(ColType::Int, false), col(ColType::Int, false)];
+        assert_eq!(d.read_row(0, &cols, "t"), vec![Value::Int(5), Value::Null]);
+    }
+
+    #[test]
+    fn list_of_strings_and_bad_list_offsets() {
+        // var section: magic(8) "a\0" at rel 8, "bc\0" at rel 12, then two u64 string offsets at rel 18
+        let mut var = Vec::new();
+        for u in [b'a' as u16, 0, b'b' as u16, b'c' as u16, 0] {
+            var.extend_from_slice(&u.to_le_bytes());
+        }
+        var.extend_from_slice(&8u64.to_le_bytes());
+        var.extend_from_slice(&12u64.to_le_bytes());
+        let mut f = Vec::new();
+        f.extend_from_slice(&2u64.to_le_bytes());
+        f.extend_from_slice(&18u64.to_le_bytes());
+        f.extend_from_slice(&5u64.to_le_bytes()); // bad: points past the end
+        f.extend_from_slice(&9999u64.to_le_bytes());
+        let d = one_row(&f, &var);
+        let cols = [col(ColType::String, true), col(ColType::Int, true)];
+        let r = d.read_row(0, &cols, "t");
+        assert_eq!(r[0], Value::List(vec![Value::Str("a".into()), Value::Str("bc".into())]));
+        assert_eq!(r[1], Value::Null);
+    }
+
+    #[test]
+    fn empty_and_malformed_files() {
+        let d = DatFile::parse(0u32.to_le_bytes().iter().chain(&MAGIC).copied().collect()).unwrap();
+        assert_eq!((d.row_count(), d.row_size()), (0, 0));
+        assert!(DatFile::parse(vec![1, 2]).is_err());
+        // 3 rows but 10 bytes of row data: not divisible
+        let mut raw = 3u32.to_le_bytes().to_vec();
+        raw.extend_from_slice(&[0u8; 10]);
+        raw.extend_from_slice(&MAGIC);
+        assert!(DatFile::parse(raw).is_err());
+    }
 }

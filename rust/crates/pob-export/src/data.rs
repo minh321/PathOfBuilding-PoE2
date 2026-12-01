@@ -173,6 +173,19 @@ impl GameData {
         map.get(value).map(|&idx| Row { gd: self, t: t.clone(), idx })
     }
 
+    /// Rows whose column equals `pred` (like `dat(t):GetRowList(col, value)`).
+    pub fn rows_where(&self, table: &str, col: &str, pred: impl Fn(&Value) -> bool) -> Vec<Row<'_>> {
+        let Some(t) = self.table(table) else { return Vec::new() };
+        let Some(ci) = t.col(col) else { return Vec::new() };
+        (0..t.rows.len()).filter(|&i| pred(&t.rows[i][ci])).map(|idx| Row { gd: self, t: t.clone(), idx }).collect()
+    }
+
+    /// Paths in the raw `files` table matching a SQL LIKE pattern (paths are lower case).
+    pub fn file_paths(&self, like: &str) -> Vec<String> {
+        let Ok(mut st) = self.conn.prepare("SELECT path FROM files WHERE path LIKE ?1 ORDER BY path") else { return Vec::new() };
+        st.query_map([like], |r| r.get(0)).map(|it| it.flatten().collect()).unwrap_or_default()
+    }
+
     pub fn file_bytes(&self, path: &str) -> Option<Vec<u8>> {
         self.conn
             .query_row("SELECT data FROM files WHERE path = ?1", [path.to_ascii_lowercase()], |r| r.get(0))

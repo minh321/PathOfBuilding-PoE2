@@ -27,7 +27,8 @@ enum Cmd {
     },
     /// List ported scripts.
     List,
-    /// Compare two generated Lua data files structurally (ignores key order and formatting).
+    /// Compare generated Lua data structurally (ignores key order and formatting). Accepts two
+    /// files, or two directories (e.g. ../src/Data and the --out dir).
     Compare {
         expected: PathBuf,
         actual: PathBuf,
@@ -63,7 +64,51 @@ fn entries(v: &LuaValue) -> Result<Vec<(String, String)>> {
     Ok(out)
 }
 
-fn compare(expected: &PathBuf, actual: &PathBuf, show: usize) -> Result<bool> {
+/// Compares every .lua file under `actual` with the same relative path under `expected`
+/// (case-insensitive). Prints one line per differing file and a total.
+fn compare_dirs(expected: &PathBuf, actual: &PathBuf, show: usize) -> Result<bool> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) -> Result<()> {
+        for e in std::fs::read_dir(dir)? {
+            let p = e?.path();
+            if p.is_dir() {
+                walk(&p, out)?;
+            } else if p.extension().is_some_and(|x| x == "lua") {
+                out.push(p);
+            }
+        }
+        Ok(())
+    }
+    let mut exp_files = Vec::new();
+    walk(expected, &mut exp_files)?;
+    let exp_map: std::collections::HashMap<String, PathBuf> = exp_files
+        .into_iter()
+        .map(|p| (p.strip_prefix(expected).unwrap().to_string_lossy().replace('\\', "/").to_lowercase(), p))
+        .collect();
+    let mut act_files = Vec::new();
+    walk(actual, &mut act_files)?;
+    act_files.sort();
+    let (mut same, mut differ, mut new) = (0, 0, 0);
+    for a in &act_files {
+        let rel = a.strip_prefix(actual).unwrap().to_string_lossy().replace('\\', "/").to_lowercase();
+        match exp_map.get(&rel) {
+            None => {
+                new += 1;
+                println!("new file (not in expected): {rel}");
+            }
+            Some(e) => {
+                if compare(e, a, show, true)? {
+                    same += 1;
+                } else {
+                    differ += 1;
+                }
+            }
+        }
+    }
+    println!("{} files: {same} identical, {differ} differ, {new} new", act_files.len());
+    Ok(differ == 0)
+}
+
+fn compare(expected: &PathBuf, actual: &PathBuf, show: usize, quiet_if_same: bool) -> Result<bool> {
     let read = |p: &PathBuf| -> Result<Vec<(String, String)>> {
         let src = std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?;
         entries(&lua::parse(&src).with_context(|| format!("parsing {}", p.display()))?)
@@ -75,6 +120,10 @@ fn compare(expected: &PathBuf, actual: &PathBuf, show: usize) -> Result<bool> {
     let only_b: Vec<_> = b.iter().filter(|(k, _)| !am.contains_key(k)).map(|(k, _)| k.clone()).collect();
     let diff: Vec<_> = a.iter().filter(|(k, v)| bm.get(k).is_some_and(|bv| bv != v)).collect();
     let same = a.len() - only_a.len() - diff.len();
+    let ok = diff.is_empty() && only_a.is_empty() && only_b.is_empty();
+    if ok && quiet_if_same {
+        return Ok(true);
+    }
     println!(
         "{}: {} entries | {} identical, {} differ, {} only in expected, {} only in actual",
         actual.file_name().unwrap_or_default().to_string_lossy(), a.len(), same, diff.len(), only_a.len(), only_b.len()
@@ -88,7 +137,7 @@ fn compare(expected: &PathBuf, actual: &PathBuf, show: usize) -> Result<bool> {
     if !only_b.is_empty() {
         println!("  + only in actual: {}", only_b.iter().take(show).cloned().collect::<Vec<_>>().join(", "));
     }
-    Ok(diff.is_empty() && only_a.is_empty() && only_b.is_empty())
+    Ok(ok)
 }
 
 fn main() -> Result<()> {
@@ -113,7 +162,8 @@ fn main() -> Result<()> {
         }
         Cmd::List => SCRIPTS.iter().for_each(|(n, _)| println!("{n}")),
         Cmd::Compare { expected, actual, show } => {
-            if !compare(&expected, &actual, show)? {
+            let ok = if actual.is_dir() { compare_dirs(&expected, &actual, show)? } else { compare(&expected, &actual, show, false)? };
+            if !ok {
                 std::process::exit(1);
             }
         }

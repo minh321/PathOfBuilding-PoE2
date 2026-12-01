@@ -305,4 +305,28 @@ return {
         assert_eq!(o.array[1], LuaValue::Str("long".into()));
         assert_eq!(o.array[2], LuaValue::Num(16.0));
     }
+
+    #[test]
+    fn sparse_integer_keys_and_escapes() {
+        let LuaValue::Table(t) = parse(r#"{ [4080418644] = { "+5" }, [2] = "b", [1] = "a", s = "q\"\65\\" }"#).unwrap() else { panic!() };
+        assert_eq!(t.array, vec![LuaValue::Str("a".into()), LuaValue::Str("b".into())]);
+        assert_eq!(t.int_fields.len(), 1);
+        assert_eq!(t.int_fields[0].0, 4080418644);
+        assert_eq!(t.get_str("s"), Some("q\"A\\"));
+    }
+
+    #[test]
+    fn numbers_and_comments() {
+        let LuaValue::Table(t) = parse("--[[ block\ncomment ]] return { -1.5, 2e3, 0x1F, 992.1 } -- tail").unwrap() else { panic!() };
+        let nums: Vec<f64> = t.array.iter().map(|v| if let LuaValue::Num(n) = v { *n } else { f64::NAN }).collect();
+        assert_eq!(nums, vec![-1.5, 2000.0, 31.0, 992.1]);
+    }
+
+    #[test]
+    fn errors_on_garbage() {
+        assert!(parse("return { a = }").is_err());
+        assert!(parse("return { 1, 2").is_err());
+        assert!(parse("return { f(x) }").is_err());
+        assert!(parse("return {} extra").is_err());
+    }
 }

@@ -60,6 +60,11 @@ pob-export compare ../src/Data/ModItem.lua out/ModItem.lua         # structural 
 |---|---|---|
 | `statdesc` (engine) | stat lines for every script | ported, incl. all formatting functions and Lua quirks |
 | `mods` | ModItem, ModCorrupted, ModFlask, ModCharm, ModJewel, ModIncursionLimb, ModItemExclusive, ModVeiled | 9083/9083 mods identical |
+| `statdesc` | StatDescriptions/*.lua, Specific_Skill_Stat_Descriptions/*.lua (572 files) | identical except 1 line GGG reworded in 0.5.5.10 |
+| `costs`, `essence`, `pantheons`, `flavourText`, `buildplanner`, `modScalability` | Costs, Essence, LiquidEmotions, Pantheons, FlavourText, InventorySlots, ModScalability | identical (ModScalability: same reworded line) |
+| not yet ported | assets, bases, bossData, enums, legionPassives, minions, miscdata, passivetree, passivetree_ggg, skillGemList, skills, soulcores, spectreList, spectreSkillCheck, uModsToText, worldAreas | |
+
+All ported scripts together run in about 8 seconds.
 
 Known difference: when a mod has several trade hashes, the Lua writes them in LuaJIT `pairs()`
 order; the Rust port writes them in stat order. The data is identical, only the order differs.
@@ -72,6 +77,21 @@ order; the Rust port writes them in stat order. The data is identical, only the 
 | `pob-dat` | `.datc64` reader driven by PoB's `spec.lua` (parsed directly, no Lua runtime) |
 | `pob-db` | update logic, SQLite writer, `pob-db` CLI. `pob_db::update()` is what the app calls at startup |
 | `pob-export` | ports of the export scripts (stat descriptions, mods, …) and a structural Lua data diff |
+
+## Testing
+
+```
+cargo test --workspace          # unit tests (no game data needed)
+POB_DB=poe2-data.sqlite cargo test -p pob-export --release --test golden -- --ignored
+```
+
+Unit tests cover bundle block decoding and range reads, index parsing (path decoding, hash
+detection), dat64 reading (all column types, lists, null keys, spec drift), the Lua data parser,
+spec.lua parsing, update decisions and table writing, Lua-compatible number formatting, the
+trade-hash function, PoB's table serializers, and stat descriptions (limits, the zero-range
+fallback, formatting functions, multi-stat and multi-line wordings, includes, other languages).
+The golden tests export everything from a real database and require the result to match the
+checked-in `src/Data`; the GitHub workflow runs them on every new game version before publishing.
 
 ## Building
 

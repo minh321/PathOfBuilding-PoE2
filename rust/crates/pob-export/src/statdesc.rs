@@ -524,6 +524,128 @@ mod tests {
         let v = vec![StatVal::new(-20.0, -10.0)];
         assert_eq!(substitute("{0:+d}", &v), "-(20-10)");
     }
+    use crate::testutil::db_with_files;
+
+    const MAIN: &str = r#"include "Data/StatDescriptions/inc.csd"
+no_description hidden_stat
+description
+	1 base_strength
+	2
+		1|# "+{0} to Strength"
+		#|-1 "{0} to Strength"
+	lang "French"
+	1
+		# "French {0}"
+description
+	1 life_regen_per_minute
+	1
+		# "Regenerate {0} Life per second" per_minute_to_per_second 1
+description
+	2 min_dmg max_dmg
+	1
+		# # "Adds {0} to {1} [Fire] Damage"
+description
+	1 reduced_cost
+	2
+		1|# "{0}% reduced Cost"
+		#|-1 "{0}% increased Cost" negate 1
+description
+	1 crit_permyriad
+	1
+		# "{0:+d}% to Critical Hit Chance" divide_by_one_hundred 1
+description
+	1 two_lines
+	1
+		# "First {0}\nSecond line"
+description
+	1 duration_ms
+	1
+		# "Lasts {0} seconds" milliseconds_to_seconds 1
+description
+	1 not_three
+	2
+		!3 "Not three: {0}"
+		# "Exactly three"
+"#;
+    const INC: &str = "description\n\t1 included_stat\n\t1\n\t\t# \"Included {0}\"\n";
+
+    fn fixture() -> (GameData, StatFile) {
+        let p = db_with_files("statdesc", &[("data/statdescriptions/main.csd", MAIN), ("data/statdescriptions/inc.csd", INC)]);
+        let gd = GameData::open(&p).unwrap();
+        let sf = StatFile::load(&gd, "main.csd");
+        (gd, sf)
+    }
+
+    fn lines(gd: &GameData, sf: &StatFile, stats: &[(&str, f64, f64)]) -> Vec<String> {
+        let mut s: Stats = stats.iter().map(|(k, a, b)| (k.to_string(), StatVal::new(*a, *b))).collect();
+        sf.describe(gd, &mut s).lines
+    }
+
+    #[test]
+    fn loads_descriptors_includes_and_skips_other_languages() {
+        let (_, sf) = fixture();
+        let d = sf.get("base_strength").unwrap();
+        assert_eq!(d.lang.len(), 2, "French wording must be ignored");
+        assert_eq!(sf.get("included_stat").unwrap().order, 1.0, "included file is processed first");
+        assert!(sf.get("hidden_stat").unwrap().stats.is_none());
+        assert_eq!(sf.get("min_dmg").unwrap().order, sf.get("max_dmg").unwrap().order);
+    }
+
+    #[test]
+    fn picks_wording_by_limits() {
+        let (gd, sf) = fixture();
+        assert_eq!(lines(&gd, &sf, &[("base_strength", 5.0, 8.0)]), vec!["+(5-8) to Strength"]);
+        assert_eq!(lines(&gd, &sf, &[("base_strength", -5.0, -5.0)]), vec!["-5 to Strength"]);
+        assert_eq!(lines(&gd, &sf, &[("not_three", 4.0, 4.0)]), vec!["Not three: 4"]);
+        assert_eq!(lines(&gd, &sf, &[("not_three", 3.0, 3.0)]), vec!["Exactly three"]);
+    }
+
+    #[test]
+    fn zero_based_ranges_use_the_fallback() {
+        let (gd, sf) = fixture();
+        assert_eq!(lines(&gd, &sf, &[("base_strength", 0.0, 10.0)]), vec!["+(0-10) to Strength"]);
+    }
+
+    #[test]
+    fn formatting_functions() {
+        let (gd, sf) = fixture();
+        assert_eq!(lines(&gd, &sf, &[("life_regen_per_minute", 600.0, 600.0)]), vec!["Regenerate 10 Life per second"]);
+        assert_eq!(lines(&gd, &sf, &[("life_regen_per_minute", 90.0, 90.0)]), vec!["Regenerate 1.5 Life per second"]);
+        assert_eq!(lines(&gd, &sf, &[("reduced_cost", -10.0, -10.0)]), vec!["10% increased Cost"]);
+        assert_eq!(lines(&gd, &sf, &[("crit_permyriad", 150.0, 150.0)]), vec!["+1.5% to Critical Hit Chance"]);
+        assert_eq!(lines(&gd, &sf, &[("duration_ms", 2500.0, 2500.0)]), vec!["Lasts 2.5 seconds"]);
+    }
+
+    #[test]
+    fn multi_stat_descriptors_and_markup() {
+        let (gd, sf) = fixture();
+        assert_eq!(lines(&gd, &sf, &[("max_dmg", 5.0, 9.0), ("min_dmg", 1.0, 2.0)]), vec!["Adds (1-2) to (5-9) Fire Damage"]);
+    }
+
+    #[test]
+    fn multi_line_wordings_get_fractional_orders() {
+        let (gd, sf) = fixture();
+        let mut s: Stats = vec![("two_lines".into(), StatVal::new(1.0, 1.0))];
+        let d = sf.describe(&gd, &mut s);
+        assert_eq!(d.lines, vec!["First 1", "Second line"]);
+        assert!((d.orders[1] - d.orders[0] - 0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn output_is_sorted_by_descriptor_order_and_reports_missing() {
+        let (gd, sf) = fixture();
+        let mut s: Stats = vec![
+            ("duration_ms".into(), StatVal::new(1000.0, 1000.0)),
+            ("unknown_stat".into(), StatVal::new(1.0, 1.0)),
+            ("base_strength".into(), StatVal::new(1.0, 1.0)),
+            ("hidden_stat".into(), StatVal::new(1.0, 1.0)),
+            ("life_regen_per_minute".into(), StatVal::new(0.0, 0.0)),
+        ];
+        let d = sf.describe(&gd, &mut s);
+        assert_eq!(d.lines, vec!["+1 to Strength", "Lasts 1 seconds"]);
+        assert_eq!(d.missing, vec!["unknown_stat", "hidden_stat"]);
+    }
+
     #[test]
     fn backslashes() {
         assert_eq!(escape_backslashes(r"a\nb\cd"), r"a\nb\ncd");

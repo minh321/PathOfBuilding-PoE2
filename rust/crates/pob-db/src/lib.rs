@@ -424,3 +424,96 @@ fn to_sql(v: Value) -> rusqlite::types::Value {
         v @ (Value::Interval(_) | Value::List(_)) => S::Text(serde_json::to_string(&v).unwrap_or_default()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pob_dat::ColType;
+
+    fn meta(v: &str, spec: &str, fmt: u32) -> DbMeta {
+        DbMeta { game_version: v.into(), spec_sha256: spec.into(), export_format: fmt, ..Default::default() }
+    }
+
+    #[test]
+    fn update_decision() {
+        assert!(needs_update(None, "1", "s").is_some());
+        assert!(needs_update(Some(&meta("1", "s", EXPORT_FORMAT)), "1", "s").is_none());
+        assert!(needs_update(Some(&meta("1", "s", EXPORT_FORMAT)), "2", "s").unwrap().contains("game updated"));
+        assert!(needs_update(Some(&meta("1", "s", EXPORT_FORMAT)), "1", "t").unwrap().contains("spec"));
+        assert!(needs_update(Some(&meta("1", "s", EXPORT_FORMAT - 1)), "1", "s").unwrap().contains("format"));
+    }
+
+    #[test]
+    fn release_tag_format() {
+        let id = DataId { game_version: "0.5.5.10".into(), spec_sha256: "4df9f94a1acc".into(), export_format: 2 };
+        assert_eq!(id.release_tag(), "data-0.5.5.10-4df9f94a-f2");
+    }
+
+    #[test]
+    fn spec_hash_ignores_line_endings() {
+        let dir = std::env::temp_dir().join("pob-db-spec-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("lf.lua"), dir.join("crlf.lua"));
+        std::fs::write(&a, "return {\n}\n").unwrap();
+        std::fs::write(&b, "return {\r\n}\r\n").unwrap();
+        let ha = sha256_hex(&load_spec_text(Some(&a)).unwrap().0);
+        let hb = sha256_hex(&load_spec_text(Some(&b)).unwrap().0);
+        assert_eq!(ha, hb);
+    }
+
+    #[test]
+    fn embedded_spec_parses() {
+        let spec = Spec::parse_lua(&EMBEDDED_SPEC.replace("\r\n", "\n")).unwrap();
+        assert!(spec.table("mods").is_some());
+        assert!(spec.tables.len() > 1000);
+    }
+
+    #[test]
+    fn writes_tables_with_metadata_and_json_lists() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE dat_tables (name TEXT, path TEXT, rows INTEGER, row_size INTEGER, spec_size INTEGER, status TEXT);
+             CREATE TABLE dat_columns (table_name TEXT, idx INTEGER, name TEXT, sql_name TEXT, type TEXT, list INTEGER, ref_to TEXT);",
+        )
+        .unwrap();
+        let c = |name: &str, ty, list| Column { name: name.into(), ty, list, ref_to: String::new(), enum_base: 0 };
+        // Two columns with the same name, an unnamed column and a list.
+        let cols = vec![c("Id", ColType::Int, false), c("Id", ColType::Int, false), c("", ColType::Int, false), c("L", ColType::Int, true)];
+        let mut raw = 1u32.to_le_bytes().to_vec();
+        for v in [1i32, 2, 3] {
+            raw.extend_from_slice(&v.to_le_bytes());
+        }
+        raw.extend_from_slice(&2u64.to_le_bytes());
+        raw.extend_from_slice(&8u64.to_le_bytes());
+        raw.extend_from_slice(&[0xBB; 8]);
+        raw.extend_from_slice(&4i32.to_le_bytes());
+        raw.extend_from_slice(&5i32.to_le_bytes());
+        let tx = conn.transaction().unwrap();
+        let (rows, status) = write_table(&tx, "t", "data/balance/t.datc64", &cols, raw).unwrap();
+        tx.commit().unwrap();
+        assert_eq!((rows, status.as_str()), (1, "ok"));
+        let r: (i64, i64, i64, i64, String) = conn
+            .query_row("SELECT _index, Id, Id_2, _c3, L FROM t", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .unwrap();
+        assert_eq!(r, (0, 1, 2, 3, "[4,5]".into()));
+        let n: i64 = conn.query_row("SELECT count(*) FROM dat_columns WHERE table_name='t'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 4);
+    }
+
+    #[test]
+    fn reports_spec_drift() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE dat_tables (name TEXT, path TEXT, rows INTEGER, row_size INTEGER, spec_size INTEGER, status TEXT);
+             CREATE TABLE dat_columns (table_name TEXT, idx INTEGER, name TEXT, sql_name TEXT, type TEXT, list INTEGER, ref_to TEXT);",
+        )
+        .unwrap();
+        let one = vec![Column { name: "A".into(), ty: ColType::Int, list: false, ref_to: String::new(), enum_base: 0 }];
+        let mut raw = 1u32.to_le_bytes().to_vec();
+        raw.extend_from_slice(&[0u8; 8]); // 8-byte rows, spec says 4
+        raw.extend_from_slice(&[0xBB; 8]);
+        let tx = conn.transaction().unwrap();
+        let (_, status) = write_table(&tx, "short", "p", &one, raw).unwrap();
+        assert!(status.starts_with("spec_short"), "{status}");
+    }
+}

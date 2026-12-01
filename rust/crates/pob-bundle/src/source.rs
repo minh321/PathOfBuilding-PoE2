@@ -87,8 +87,8 @@ impl CdnSource {
             .trim_end_matches('/')
             .rsplit('/')
             .next()
-            .filter(|v| !v.is_empty())
-            .context("no version in CDN URL")?
+            .filter(|v| v.starts_with(|c: char| c.is_ascii_digit()) && v.chars().all(|c| c.is_ascii_digit() || c == '.'))
+            .with_context(|| format!("no game version in CDN URL {base_url}"))?
             .to_string();
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(15))
@@ -210,5 +210,22 @@ impl Source for GgpkSource {
             Some(&(off, len)) => self.ggpk.read_at(off, len),
             None => bail!("Bundles2/{name} not in Content.ggpk"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cdn_version_comes_from_url() {
+        let s = CdnSource::from_url("https://patch-poe2.poecdn.com/0.5.5.10/".into(), None).unwrap();
+        assert_eq!(s.version(), "0.5.5.10");
+        assert!(CdnSource::from_url("https://x/".into(), None).is_err());
+    }
+    #[test]
+    fn dir_source_requires_bundles2() {
+        let dir = std::env::temp_dir().join("pob-bundle-test-empty");
+        let _ = std::fs::create_dir_all(&dir);
+        assert!(DirSource::open(&dir).is_err());
     }
 }

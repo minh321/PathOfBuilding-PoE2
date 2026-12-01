@@ -154,3 +154,72 @@ fn decode_paths(b: &[u8], out: &mut Vec<String>) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hash::murmur64a_path;
+
+    fn u32le(v: u32) -> [u8; 4] {
+        v.to_le_bytes()
+    }
+
+    /// Path reps: base phase defines "data/" and "metadata/", output phase emits files.
+    fn path_rep(files: &[(usize, &str)]) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(&u32le(0)); // enter base phase
+        for s in ["data/", "metadata/"] {
+            b.extend_from_slice(&u32le(0x7fff_ffff)); // index beyond bases: plain string
+            b.extend_from_slice(s.as_bytes());
+            b.push(0);
+        }
+        b.extend_from_slice(&u32le(0)); // output phase
+        for (base, s) in files {
+            b.extend_from_slice(&u32le(*base as u32 + 1));
+            b.extend_from_slice(s.as_bytes());
+            b.push(0);
+        }
+        b
+    }
+
+    #[test]
+    fn decodes_prefix_compressed_paths() {
+        let mut out = Vec::new();
+        decode_paths(&path_rep(&[(0, "a.dat"), (1, "b.it")]), &mut out).unwrap();
+        assert_eq!(out, vec!["data/a.dat", "metadata/b.it"]);
+    }
+
+    #[test]
+    fn parses_index_and_detects_hash() {
+        let names: Vec<String> = (0..40).map(|i| format!("f{i}.datc64")).collect();
+        let files: Vec<(usize, &str)> = names.iter().map(|n| (0, n.as_str())).collect();
+        let rep = path_rep(&files);
+        let mut idx = Vec::new();
+        idx.extend_from_slice(&u32le(1));
+        idx.extend_from_slice(&u32le(7));
+        idx.extend_from_slice(b"Folders");
+        idx.extend_from_slice(&u32le(1234));
+        idx.extend_from_slice(&u32le(names.len() as u32));
+        for (i, n) in names.iter().enumerate() {
+            idx.extend_from_slice(&murmur64a_path(&format!("data/{n}")).to_le_bytes());
+            idx.extend_from_slice(&u32le(0));
+            idx.extend_from_slice(&u32le(i as u32 * 10));
+            idx.extend_from_slice(&u32le(10));
+        }
+        idx.extend_from_slice(&u32le(1));
+        idx.extend_from_slice(&0u64.to_le_bytes());
+        idx.extend_from_slice(&u32le(0));
+        idx.extend_from_slice(&u32le(rep.len() as u32));
+        idx.extend_from_slice(&u32le(rep.len() as u32));
+        idx.extend_from_slice(&Bundle::build_uncompressed(&rep, 0x40000));
+        let raw = Bundle::build_uncompressed(&idx, 0x40000);
+
+        let index = Index::parse(&raw).unwrap();
+        assert_eq!(index.hash_kind(), PathHash::Murmur64A);
+        assert_eq!(index.bundles()[0].name, "Folders");
+        assert_eq!(index.paths().len(), 40);
+        let rec = index.lookup("Data/F3.datc64").expect("case-insensitive lookup");
+        assert_eq!((rec.bundle, rec.offset, rec.size), (0, 30, 10));
+        assert!(index.lookup("data/missing.datc64").is_none());
+    }
+}
